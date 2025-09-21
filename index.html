@@ -1,0 +1,922 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Web Physics Lab — Matter.js Demo</title>
+<!-- Matter.js CDN -->
+<script src="https://cdn.jsdelivr.net/npm/matter-js@0.19.0/build/matter.min.js"></script>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans"; background:#f4f6f8; color:#111 }
+  #ui { position: absolute; left: 12px; top: 12px; width: 320px; background: rgba(255,255,255,0.98); border-radius: 10px; padding: 12px; box-shadow: 0 6px 18px rgba(0,0,0,0.08); }
+  #canvasWrap { position: absolute; left: 360px; top: 12px; right: 12px; bottom: 12px; background: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 6px 18px rgba(0,0,0,0.04); }
+  label { display:block; margin-top:6px; font-size:13px; color:#333 }
+  select, input[type=range], button { width:100%; margin-top:6px; }
+  .row { display:flex; gap:8px; margin-top:8px }
+  .small { width:48%; }
+  .info { margin-top:8px; font-size:13px; color:#444; }
+  .footer { margin-top:8px; font-size:12px; color:#666 }
+  .param { margin-top:8px; padding:8px; background:#fbfbff; border-radius:6px; border:1px solid #eef; }
+</style>
+</head>
+<body>
+  <div id="ui">
+    <h3 style="margin:0 0 6px 0">Web Physics Lab</h3>
+    <label for="lawSelect">Choose a physics demo</label>
+    <select id="lawSelect">
+      <option value="gravity">Gravity (중력)</option>
+      <option value="airdrag">Air Drag (공기저항)</option>
+      <option value="elastic">Elastic Collision (탄성 충돌)</option>
+      <option value="inelastic">Inelastic Collision (비탄성 충돌)</option>
+      <option value="projectile">Projectile (포물선)</option>
+      <option value="pendulum">Simple Pendulum (단진자)</option>
+      <option value="buoyancy">Buoyancy (부력)</option>
+      <option value="boyle">Boyle's Law (보일 법칙, 시각화)</option>
+      <option value="charles">Charles' Law (샤를 법칙, 시각화)</option>
+      <option value="energy">Energy (KE / PE 표시)</option>
+      <option value="workpower">Work & Power (예시)</option>
+      <option value="inertia">Inertia (관성)</option>
+    </select>
+
+    <div class="row">
+      <button id="btnReset">Reset</button>
+      <button id="btnPause">Pause</button>
+    </div>
+
+    <div class="param" id="controls">Choose a demo to see parameters.</div>
+
+    <div class="info">
+      <strong>Usage</strong>: Left-click to spawn ball. Right-click to spawn box. Drag objects with middle-click (or hold trackpad two-finger click).
+      <div class="footer">Tip: Try different demos and parameters to see how laws differ.</div>
+    </div>
+  </div>
+
+  <div id="canvasWrap">
+    <canvas id="world"></canvas>
+  </div>
+
+<script>
+/* =========================
+   Web Physics Lab — Single File
+   - Uses Matter.js for 2D physics
+   - Many demo scenes implemented
+   ========================= */
+
+const { Engine, Render, Runner, World, Bodies, Body, Events, Composite, Constraint, Mouse, MouseConstraint, Vector } = Matter;
+
+// canvas + engine setup
+const canvas = document.getElementById('world');
+const wrap = document.getElementById('canvasWrap');
+function fitCanvas() {
+  canvas.width = wrap.clientWidth;
+  canvas.height = wrap.clientHeight;
+}
+window.addEventListener('resize', fitCanvas);
+fitCanvas();
+
+const engine = Engine.create();
+const world = engine.world;
+world.gravity.y = 1.0; // normal gravity (scale later)
+
+const render = Render.create({
+  canvas,
+  engine,
+  options: {
+    width: canvas.width,
+    height: canvas.height,
+    wireframes: false,
+    background: '#ffffff',
+    showVelocity: false
+  }
+});
+Render.run(render);
+
+const runner = Runner.create();
+Runner.run(runner, engine);
+
+// mouse control
+const mouse = Mouse.create(render.canvas);
+const mouseConstraint = MouseConstraint.create(engine, { mouse, constraint: { stiffness: 0.2, render: {visible:false} }});
+World.add(world, mouseConstraint);
+
+// walls (we'll recreate per scene)
+let walls = [];
+function createBounds() {
+  const w = canvas.width, h = canvas.height;
+  const thickness = 50;
+  const opts = { isStatic: true, render: { fillStyle: '#222' } };
+  walls.forEach(s=>Composite.remove(world, s));
+  walls = [
+    Bodies.rectangle(w/2, -thickness/2, w+100, thickness, opts),
+    Bodies.rectangle(w/2, h+thickness/2, w+100, thickness, opts),
+    Bodies.rectangle(-thickness/2, h/2, thickness, h+100, opts),
+    Bodies.rectangle(w+thickness/2, h/2, thickness, h+100, opts)
+  ];
+  World.add(world, walls);
+}
+createBounds();
+
+// utility to spawn simple ball/box
+function spawnBall(x,y,opts={radius:20, mass:1, color:'#2a9dff', restitution:0.7}) {
+  const c = Bodies.circle(x, y, opts.radius, {
+    restitution: opts.restitution,
+    friction: 0.4,
+    frictionAir: 0.001,
+    render: { fillStyle: opts.color }
+  });
+  Body.setMass(c, opts.mass);
+  World.add(world, c);
+  return c;
+}
+function spawnBox(x,y, opts={w:40,h:40,mass:1,color:'#ff6b6b',restitution:0.2}) {
+  const b = Bodies.rectangle(x,y,opts.w,opts.h,{
+    restitution: opts.restitution,
+    friction: 0.8,
+    render:{ fillStyle: opts.color }
+  });
+  Body.setMass(b, opts.mass);
+  World.add(world,b);
+  return b;
+}
+
+function clearDynamics() {
+  // 1) 바디 제거: 경계벽(walls)만 keep
+  const keepIds = new Set(walls.map(w => w.id));
+  Composite.allBodies(world).forEach(b => {
+    if (!keepIds.has(b.id)) {
+      try { Composite.remove(world, b); } catch (e) {}
+    }
+  });
+
+  // 2) 제약 제거: mouseConstraint만 keep
+  Composite.allConstraints(world).forEach(c => {
+    if (c !== mouseConstraint.constraint) {
+      try { Composite.remove(world, c); } catch (e) {}
+    }
+  });
+}
+
+// === Resizable Gas Box (no piston) ===
+function makeResizableBox({x, y, w, h}) {
+  const thick = 20, opts = { isStatic: true, render:{ fillStyle:'#222' } };
+
+  // 초기 벽 생성
+  const left   = Bodies.rectangle(x - w/2 - thick/2, y, thick, h+2*thick, opts);
+  const right  = Bodies.rectangle(x + w/2 + thick/2, y, thick, h+2*thick, opts);
+  const top    = Bodies.rectangle(x, y - h/2 - thick/2, w+2*thick, thick, opts);
+  const bottom = Bodies.rectangle(x, y + h/2 + thick/2, w+2*thick, thick, opts);
+  World.add(world, [left, right, top, bottom]);
+
+  const box = { x, y, w, h, thick, left, right, top, bottom };
+
+  // 크기 업데이트 함수
+  box.setSize = (newW, newH) => {
+    // 1. 좌우 벽 위치
+    Body.setPosition(left,  { x: x - newW/2 - thick/2, y });
+    Body.setPosition(right, { x: x + newW/2 + thick/2, y });
+    // 2. 위아래 벽 위치
+    Body.setPosition(top,    { x, y: y - newH/2 - thick/2 });
+    Body.setPosition(bottom, { x, y: y + newH/2 + thick/2 });
+
+    // 3. 스케일 조정 (폭, 높이 모두)
+    const scaleX = newW / box.w;
+    const scaleY = newH / box.h;
+    Body.scale(top,    scaleX, 1);  // 가로 길이 맞춤
+    Body.scale(bottom, scaleX, 1);
+    Body.scale(left,   1, scaleY);  // 세로 길이 맞춤
+    Body.scale(right,  1, scaleY);
+
+    // 4. 값 갱신
+    box.w = newW;
+    box.h = newH;
+  };
+
+  return box;
+}
+
+// 여러 개의 가스 입자를 생성하는 유틸리티
+function spawnGasParticles({ cx, cy, w, h, n=100, speed=3.0, radius=5 }) {
+  const arr = [];
+  for (let i = 0; i < n; i++) {
+    // 박스 내부 랜덤 위치
+    const x = cx + (Math.random() - 0.5) * (w - 2*radius);
+    const y = cy + (Math.random() - 0.5) * (h - 2*radius);
+
+    // 랜덤 방향 속도 (등방성)
+    const angle = Math.random() * Math.PI * 2;
+    const vx = Math.cos(angle) * speed;
+    const vy = Math.sin(angle) * speed;
+
+    const b = Bodies.circle(x, y, radius, {
+      restitution: 1.0,       // 완전 탄성
+      friction: 0,            // 마찰 없음
+      frictionAir: 0,         // 공기저항 없음
+      inertia: Infinity,      // 회전 없음 (단순 점 입자처럼)
+      render: { fillStyle: '#4444cc' }
+    });
+    Body.setVelocity(b, { x: vx, y: vy });
+    World.add(world, b);
+    arr.push(b);
+  }
+  return arr;
+}
+
+function estimateTemperature(particles) {
+  if (!particles.length) return 0;
+  let sum = 0;
+  particles.forEach(b=>{
+    const v = b.velocity;
+    sum += v.x*v.x + v.y*v.y;
+  });
+  return sum / particles.length;
+}
+
+// 이상기체식 기반 "압력"
+function estimatePressure({N, T, V, k=1}) {
+  if (V <= 0) return 0;
+  return (N * k * T) / V;
+}
+
+
+
+/* ================
+   Scenes and logic
+   ================ */
+
+const demos = {
+
+  gravity: {
+    name: "Gravity",
+    setup() {
+      clearDynamics();
+      world.gravity.y = 1.0;
+      // create many balls
+      for (let i=0;i<8;i++) spawnBall(150 + i*60, 60 + i*10, {radius:18, mass:1 + i*0.5});
+    },
+    tick(){},
+    controls(container) {
+      container.innerHTML = `<label>Gravity scale</label><input id="gravScale" type="range" min="0" max="3" step="0.01" value="${world.gravity.y}">`;
+      container.querySelector('#gravScale').addEventListener('input', e=>{
+        world.gravity.y = parseFloat(e.target.value);
+      });
+    }
+  },
+
+  airdrag: {
+    name: "Air Drag (custom force)",
+    setup() {
+      clearDynamics();
+      world.gravity.y = 0.8;
+      for (let i=0;i<4;i++) spawnBall(200 + i*70, 80, {radius:18, mass:1});
+      // 초기 속도
+      Composite.allBodies(world).filter(b=>!b.isStatic).forEach((b,i)=>Body.setVelocity(b, {x: 30-i*6, y:0}));
+      this.dragCoeff = 0.0003; // 조금 더 작은 값으로 안정화
+    },
+    tick() {
+      const k = this.dragCoeff || 0.0003;
+      Composite.allBodies(world).forEach(b=>{
+        if (b.isStatic) return;
+        const v = b.velocity;
+        const speed = Math.hypot(v.x, v.y);
+        if (speed < 0.05) {   // <-- 속도가 충분히 작으면 강제로 정지
+          Body.setVelocity(b, {x:0, y:0});
+          return;
+        }
+        // drag ~ -k * v * |v|
+        const drag = { x: -k * v.x * speed, y: -k * v.y * speed };
+        Body.applyForce(b, b.position, drag);
+      });
+    },
+    controls(container) {
+      container.innerHTML = `
+        <label>Drag coefficient</label>
+        <input id="dragC" type="range" min="0" max="0.005" step="0.0001" value="${this.dragCoeff}">
+      `;
+      container.querySelector('#dragC').addEventListener('input', e=>{
+        this.dragCoeff = parseFloat(e.target.value);
+      });
+    }
+  },
+
+  elastic: {
+    name: "Elastic Collision",
+    setup() {
+      clearDynamics();
+      world.gravity.y = 0.6;
+      // two balls moving towards each other
+      spawnBall(220, 200, {radius:30, mass:3, color:'#ff8c42', restitution:0.95});
+      spawnBall(canvas.width-220, 200, {radius:40, mass:5, color:'#4cc9f0', restitution:0.95});
+      // push them
+      const bodies = Composite.allBodies(world).filter(b=>!b.isStatic);
+      Body.setVelocity(bodies[0], {x: 8, y:0});
+      Body.setVelocity(bodies[1], {x: -4, y:0});
+    },
+    tick(){},
+    controls(container) { container.innerHTML = `<div>High restitution (elastic). Try also change masses by resetting spawn code.)</div>`; }
+  },
+
+  inelastic: {
+    name: "Inelastic Collision",
+    setup() {
+      clearDynamics();
+      world.gravity.y = 0.6;
+      // two balls moving towards each other
+      spawnBall(220, 200, {radius:30, mass:3, color:'#ff6b6b', restitution:0.2});
+      spawnBall(canvas.width-220, 200, {radius:40, mass:5, color:'#845ef7', restitution:0.2});
+      const bodies = Composite.allBodies(world).filter(b=>!b.isStatic);
+      Body.setVelocity(bodies[0], {x: 7, y:0});
+      Body.setVelocity(bodies[1], {x: -3, y:0});
+    },
+    tick(){},
+    controls(container) { container.innerHTML = `<div>Low restitution => inelastic-like. Energy lost on collision.</div>`; }
+  },
+
+  projectile: {
+    name: "Projectile",
+    setup() {
+      clearDynamics();
+      world.gravity.y = 1.2;
+      // ground
+      // spawn nothing, user will click to shoot
+      this.angle = 45;
+      this.power = 20;
+    },
+    tick(){},
+    controls(container) {
+      container.innerHTML = `
+        <label>Angle (deg)</label><input id="angle" type="range" min="10" max="80" value="45">
+        <label>Power</label><input id="power" type="range" min="5" max="50" value="20">
+        <div style="margin-top:6px"><button id="shoot">Shoot from left</button></div>
+      `;
+      container.querySelector('#angle').addEventListener('input', e=> this.angle = parseFloat(e.target.value));
+      container.querySelector('#power').addEventListener('input', e=> this.power = parseFloat(e.target.value));
+      container.querySelector('#shoot').addEventListener('click', ()=>{
+        const a = this.angle * Math.PI/180;
+        const speed = this.power * 10;
+        const b = spawnBall(80, canvas.height-120, {radius:12, mass:1, color:'#ff9f1c'});
+        Body.setVelocity(b, {x: Math.cos(a)*speed, y: -Math.sin(a)*speed});
+      });
+    }
+  },
+
+  pendulum: {
+    name: "Simple Pendulum",
+    setup() {
+      clearDynamics();
+      world.gravity.y = 1.0;
+
+      this.anchor = { x: canvas.width/2, y: 60 };
+      this.length = 180;  // 초기 줄 길이
+
+      const bob = spawnBall(this.anchor.x + this.length, this.anchor.y + this.length, {
+        radius:24, mass:1.6, color:'#6a4c93'
+      });
+
+      this.bob = bob;
+      this.constraint = Constraint.create({
+        pointA: this.anchor,
+        bodyB: bob,
+        stiffness: 1,
+        length: this.length,
+        render:{ strokeStyle:'#333', lineWidth:3 }
+      });
+      World.add(world, this.constraint);
+    },
+    tick(){},
+    controls(container) {
+      container.innerHTML = `
+        <label>Pendulum length</label>
+        <input id="pendLen" type="range" min="80" max="300" step="5" value="${this.length}">
+      `;
+
+      const slider = container.querySelector('#pendLen');
+      slider.addEventListener('input', e=>{
+        this.length = parseFloat(e.target.value);
+        this.constraint.length = this.length;
+
+        // 공 위치도 길이에 맞춰 다시 배치
+        Body.setPosition(this.bob, {
+          x: this.anchor.x + this.length * 0.6,
+          y: this.anchor.y + this.length
+        });
+        Body.setVelocity(this.bob, {x:0,y:0}); // 불필요한 튐 방지
+      });
+    }
+  },
+
+  buoyancy: {
+    name: "Buoyancy (no-bounce surface)",
+    setup() {
+      clearDynamics();
+      world.gravity.y = 1.0;
+      this.fluidTop = canvas.height * 0.55;
+
+      // 추적용: 지난 프레임 top 저장
+      this.prevTopMap = new Map();
+
+      // 가벼운 공 (뜸)
+      spawnBall(200, 100, {
+        radius: 24,
+        mass: 1,
+        color: '#2ec4b6',
+        restitution: 0.0,     // 표면에서 튀지 않게
+        frictionAir: 0.02
+      });
+
+      // 무거운 공 (가라앉음)
+      spawnBall(300, 100, {
+        radius: 24,
+        mass: 6,
+        color: '#e63946',
+        restitution: 0.0,
+        frictionAir: 0.02
+      });
+    },
+
+    tick() {
+      const fluidTop = this.fluidTop;
+      const rho = 0.001;          // 유체 밀도 계수(임의)
+      const g   = world.gravity.y;
+      const prevTop = this.prevTopMap;
+
+      Composite.allBodies(world).forEach(b => {
+        if (b.isStatic || !b.circleRadius) return; // 단순화를 위해 원형만
+
+        const r = b.circleRadius;
+        const cx = b.position.x;
+        const cy = b.position.y;
+
+        const top    = cy - r;
+        const bottom = cy + r;
+
+        // --- 1) 부력: 잠긴 비율만큼 ---
+        let submerged = 0;
+        if (bottom > fluidTop) {
+          submerged = Math.min(bottom - fluidTop, 2 * r); // 0~2r
+        }
+        if (submerged > 0) {
+          const frac   = Math.min(1, submerged / (2 * r));
+          const area   = Math.PI * r * r;         // 단면적 근사
+          const Fb     = rho * area * frac * g;   // 이상적 부력(임의 스케일)
+          Body.applyForce(b, b.position, { x: 0, y: -Math.min(Fb, b.mass * g) }); // 무게 초과 금지
+
+          // 수면 부근 감쇠(위로 치솟는 잔진동 억제)
+          if (frac < 0.4 && b.velocity.y < 0) {
+            Body.setVelocity(b, { x: b.velocity.x * 0.9, y: b.velocity.y * 0.5 });
+          }
+        }
+
+        // --- 2) 수면 크로싱 감지 & 클램프(튕김 근본 차단) ---
+        // 지난 프레임에는 top_prev >= fluidTop (물속/경계), 이번 프레임 top < fluidTop (수면 위로 침범)이고,
+        // 위로 움직이는 중(y < 0)이면 "수면 관통"으로 판정 → 표면에 고정
+        const prev = prevTop.get(b.id);
+        if (prev !== undefined) {
+          const crossingUp = (prev >= fluidTop) && (top < fluidTop) && (b.velocity.y < 0);
+          if (crossingUp) {
+            // 표면에 '살짝 잠긴' 평형 위치로 고정: top = fluidTop  → cy = fluidTop + r
+            Body.setPosition(b, { x: cx, y: fluidTop + r });
+            Body.setVelocity(b, { x: b.velocity.x * 0.6, y: 0 });
+            Body.setAngularVelocity(b, 0);
+          }
+        }
+
+        // 이번 프레임 top 저장
+        prevTop.set(b.id, top);
+      });
+    },
+
+    controls(container) {
+      container.innerHTML = `
+        <label>Fluid top (px)</label>
+        <input id="fluidTop" type="range" min="50" max="${canvas.height - 100}" value="${this.fluidTop}">
+      `;
+      container.querySelector('#fluidTop').addEventListener('input', e => {
+        this.fluidTop = parseFloat(e.target.value);
+        // 수면 이동 시, 기록 초기화(오검출 방지)
+        this.prevTopMap.clear();
+      });
+    },
+
+    drawOverlay(ctx) {
+      // 수면 시각화
+      ctx.fillStyle = 'rgba(100,150,255,0.3)';
+      ctx.fillRect(0, this.fluidTop, canvas.width, canvas.height - this.fluidTop);
+    }
+  },
+
+  boyle: {
+    name: "Boyle's Law (particles, isothermal, box-resize)",
+
+    setup() {
+      clearDynamics();
+      world.gravity.y = 0;
+
+      // 리사이즈 가능한 상자 만들기
+      const cx = canvas.width * 0.62, cy = canvas.height * 0.55;
+      this.boxW0 = 320; this.boxH0 = 200;
+      this.box = makeResizableBox({x: cx, y: cy, w: this.boxW0, h: this.boxH0});
+
+      // 입자 생성
+      this.N = 150;
+      this.baseSpeed = 3.0;
+      this.particles = spawnGasParticles({
+        cx: this.box.x,
+        cy: this.box.y,
+        w: this.box.w,
+        h: this.box.h,
+        n: this.N,
+        speed: this.baseSpeed,
+        radius: 5
+      });
+
+      // 초기 상태값
+      this.T0 = estimateTemperature(this.particles); // 초기 온도
+      this.k = 1;
+      this.V = this.box.w * this.box.h;
+
+      // 목표 크기 (슬라이더로 제어)
+      this.targetW = this.box.w;
+      this.targetH = this.box.h;
+
+      this.thermoCooldown = 0;
+    },
+
+    tick() {
+      // 1) 박스 크기 보간
+      const lerp = 0.2;
+      const newW = this.box.w + (this.targetW - this.box.w) * lerp;
+      if (Math.abs(newW - this.box.w) > 0.1) {
+        this.box.setSize(newW, this.box.h);
+        this.V = this.box.w * this.box.h;
+      }
+
+      // 2) 벽 반사 처리
+      const leftX  = this.box.x - this.box.w/2;
+      const rightX = this.box.x + this.box.w/2;
+      const topY   = this.box.y - this.box.h/2;
+      const botY   = this.box.y + this.box.h/2;
+
+      this.particles.forEach(b => {
+        const r = b.circleRadius;
+        let px = b.position.x, py = b.position.y;
+        let vx = b.velocity.x, vy = b.velocity.y;
+
+        if (px - r < leftX)  { px = leftX + r;   vx = Math.abs(vx); }
+        if (px + r > rightX) { px = rightX - r;  vx = -Math.abs(vx); }
+        if (py - r < topY)   { py = topY + r;    vy = Math.abs(vy); }
+        if (py + r > botY)   { py = botY - r;    vy = -Math.abs(vy); }
+
+        Body.setPosition(b, { x: px, y: py });
+        Body.setVelocity(b, { x: vx, y: vy });
+      });
+
+      // 3) 등온 보정 (온도 일정 유지)
+      this.thermoCooldown = Math.max(0, this.thermoCooldown - 1);
+      if (this.thermoCooldown === 0) {
+        const T = estimateTemperature(this.particles);
+        if (T > 0) {
+          const targetScale = Math.sqrt(this.T0 / T);
+          if (Math.abs(targetScale - 1) > 0.05) {
+            const s = 1 + (targetScale - 1) * 0.15;
+            this.particles.forEach(b=>{
+              Body.setVelocity(b, { x: b.velocity.x * s, y: b.velocity.y * s });
+            });
+            this.thermoCooldown = 8;
+          }
+        }
+      }
+    },
+
+    controls(container) {
+      container.innerHTML = `
+        <label>Box Width (Volume)</label>
+        <input id="volW" type="range" min="160" max="520" step="5" value="${this.boxW0}">
+        <div id="pv" style="margin-top:8px;font-size:13px"></div>
+      `;
+
+      const volW = container.querySelector('#volW');
+      const pv   = container.querySelector('#pv');
+
+      const updateReadout = ()=>{
+        
+        const T = this.T0; 
+        const P = estimatePressure({N:this.N, T, V:this.V, k:this.k});
+        pv.textContent = `N=${this.N} | V≈${Math.round(this.V)} | T=${T.toFixed(1)} (fixed) | P≈${P.toFixed(2)} (arb)`;
+      };
+
+      volW.addEventListener('input', e=>{
+        this.targetW = parseFloat(e.target.value);
+        setTimeout(updateReadout, 0);
+      });
+
+      setTimeout(updateReadout, 50);
+    },
+
+    drawOverlay(ctx) {
+      ctx.fillStyle = 'rgba(240,245,255,0.6)';
+      ctx.fillRect(this.box.x - this.box.w/2, this.box.y - this.box.h/2, this.box.w, this.box.h);
+    }
+  },
+
+  charles: {
+    name: "Charles' Law (particles, fixed box)",
+
+    setup() {
+      clearDynamics();
+      world.gravity.y = 0;
+
+      // 박스 (고정 크기)
+      const cx = canvas.width * 0.62, cy = canvas.height * 0.55;
+      this.boxW = 280; this.boxH = 200;
+      this.box = makeResizableBox({x: cx, y: cy, w: this.boxW, h: this.boxH});
+
+      // 입자 생성
+      this.N = 150;
+      this.baseSpeed = 3.0;
+      this.particles = spawnGasParticles({
+        cx: this.box.x,
+        cy: this.box.y,
+        w: this.box.w,
+        h: this.box.h,
+        n: this.N,
+        speed: this.baseSpeed,
+        radius: 5
+      });
+
+      this.T = estimateTemperature(this.particles);
+      this.V = this.boxW * this.boxH;  // 고정
+      this.P = estimatePressure({N:this.N, T:this.T, V:this.V, k:1});
+    },
+
+    tick() {
+      // 벽 충돌 반사 (상자 크기 고정)
+      const leftX  = this.box.x - this.boxW/2;
+      const rightX = this.box.x + this.boxW/2;
+      const topY   = this.box.y - this.boxH/2;
+      const botY   = this.box.y + this.boxH/2;
+
+      this.particles.forEach(b=>{
+        const r = b.circleRadius;
+        let px = b.position.x, py = b.position.y;
+        let vx = b.velocity.x, vy = b.velocity.y;
+
+        if (px - r < leftX)  { px = leftX + r;   vx = Math.abs(vx); }
+        if (px + r > rightX) { px = rightX - r;  vx = -Math.abs(vx); }
+        if (py - r < topY)   { py = topY + r;    vy = Math.abs(vy); }
+        if (py + r > botY)   { py = botY - r;    vy = -Math.abs(vy); }
+
+        Body.setPosition(b, { x: px, y: py });
+        Body.setVelocity(b, { x: vx, y: vy });
+      });
+
+      // 온도 업데이트
+      this.T = estimateTemperature(this.particles);
+      this.P = estimatePressure({N:this.N, T:this.T, V:this.V, k:1});
+    },
+
+    controls(container) {
+      container.innerHTML = `
+        <label>Temperature control (speed factor)</label>
+        <input id="temp" type="range" min="0.5" max="3.0" step="0.1" value="1">
+        <div id="tv" style="margin-top:8px;font-size:13px"></div>
+      `;
+
+      const temp = container.querySelector('#temp');
+      const tv   = container.querySelector('#tv');
+
+      // 슬라이더로 입자 속도 조절
+      temp.addEventListener('input', e=>{
+        const factor = parseFloat(e.target.value);
+        this.particles.forEach(b=>{
+          Body.setVelocity(b, { x: b.velocity.x * factor, y: b.velocity.y * factor });
+        });
+        setTimeout(()=>{
+          tv.textContent = `T≈${this.T.toFixed(1)} | V=${this.V} (fixed) | P≈${this.P.toFixed(2)}`;
+        }, 50);
+      });
+
+      setTimeout(()=>{
+        tv.textContent = `T≈${this.T.toFixed(1)} | V=${this.V} (fixed) | P≈${this.P.toFixed(2)}`;
+      }, 50);
+    },
+
+    drawOverlay(ctx) {
+      ctx.fillStyle = 'rgba(240,255,240,0.6)';
+      ctx.fillRect(this.box.x - this.boxW/2, this.box.y - this.boxH/2, this.boxW, this.boxH);
+    }
+  },
+
+  energy: {
+    name: "Energy (KE / PE)",
+    setup() {
+      clearDynamics();
+      world.gravity.y = 1.0;
+      // falling ball
+      spawnBall(200, 60, {radius:28, mass:2, color:'#ffb703'});
+      spawnBall(300, 60, {radius:20, mass:1.2, color:'#8ecae6'});
+    },
+    tick(){},
+    controls(container) { container.innerHTML = `<div>Displays kinetic & potential energy totals in top-right.</div>`; }
+  },
+
+  workpower: {
+    name: "Work & Power (demo)",
+    setup() {
+      clearDynamics();
+      world.gravity.y = 0;
+      // a block that we move by applying force
+      this.block = spawnBox(180, canvas.height/2, {w:80,h:50,mass:4,color:'#4d96ff'});
+      this.appliedF = 0;
+      this.distance = 0;
+      this.prevX = this.block.position.x;
+    },
+    tick() {
+      if (this.appliedF !== 0) {
+        Body.applyForce(this.block, this.block.position, {x: this.appliedF, y:0});
+      }
+      // update distance
+      this.distance += Math.abs(this.block.position.x - this.prevX);
+      this.prevX = this.block.position.x;
+    },
+    controls(container) {
+      container.innerHTML = `<label>Applied force (N)</label><input id="force" type="range" min="-0.002" max="0.002" step="0.00001" value="0.0005"><div style="margin-top:6px"><button id="zero">Zero</button></div>`;
+      const f = container.querySelector('#force');
+      f.addEventListener('input', e=> {
+        this.appliedF = parseFloat(e.target.value);
+      });
+      container.querySelector('#zero').addEventListener('click',()=> this.appliedF = 0);
+    }
+  },
+
+  inertia: {
+    setup() { 
+      clearDynamics(); 
+
+      // >>> 벽 제거 <<<
+      walls.forEach(w => { try { Composite.remove(world, w); } catch(e){} });
+      walls = [];
+
+      world.gravity.y = 0;   // 무중력
+
+      this.size = 60;
+      this.speed = 6;
+
+      // 박스 생성
+      this.obj = Bodies.rectangle(150, canvas.height/2, this.size, this.size, {
+        frictionAir: 0,
+        friction: 0,
+        restitution: 1,
+        render: { fillStyle: '#ff7f50' }
+      });
+      World.add(world, this.obj);
+
+      Body.setVelocity(this.obj, {x: this.speed, y: 0});
+    },
+    tick() {
+      const b = this.obj;
+      if (!b) return;
+
+      // 화면 오른쪽 밖으로 나가면 → 왼쪽에서 다시 등장
+      if (b.position.x - this.size/2 > canvas.width) {
+        Body.setPosition(b, { x: -this.size/2, y: canvas.height/2 });
+        Body.setVelocity(b, { x: this.speed, y: 0 });
+      }
+    },
+    controls(c) { 
+      c.innerHTML = `<div>관성: 벽 없는 무중력 공간.<br>
+      물체는 힘이 작용하지 않는 한 같은 속도로 직선 운동.<br>
+      오른쪽으로 나가면 왼쪽에서 다시 나타납니다.</div>`;
+    }
+  },
+};
+
+/* --------- scene management ---------- */
+let activeDemo = 'gravity';
+let demoBeforeUpdate = null;
+let overlayCanvas = null;
+let overlayCtx = null;
+
+function initOverlay() {
+  if (!overlayCanvas) {
+    overlayCanvas = document.createElement('canvas');
+    overlayCanvas.style.position = 'absolute';
+    overlayCanvas.style.left = render.canvas.offsetLeft + 'px';
+    overlayCanvas.style.top = render.canvas.offsetTop + 'px';
+    overlayCanvas.width = render.canvas.width;
+    overlayCanvas.height = render.canvas.height;
+    overlayCanvas.style.pointerEvents = 'none';
+    wrap.appendChild(overlayCanvas);
+    overlayCtx = overlayCanvas.getContext('2d');
+  }
+}
+initOverlay();
+function resizeOverlay() {
+  overlayCanvas.width = canvas.width;
+  overlayCanvas.height = canvas.height;
+}
+window.addEventListener('resize', ()=>{ fitCanvas(); createBounds(); resizeOverlay(); render.canvas.width = canvas.width; render.canvas.height = canvas.height; overlayCanvas.style.left = render.canvas.offsetLeft + 'px'; overlayCanvas.style.top = render.canvas.offsetTop + 'px'; resizeOverlay(); });
+
+function setDemo(name) {
+  const d = demos[name];
+  if (!d) return;
+  activeDemo = name;
+  // remove previous dynamic bodies & constraints
+  clearDynamics();
+  // remove beforeUpdate if exists
+  if (demoBeforeUpdate) Events.off(engine, 'beforeUpdate', demoBeforeUpdate);
+  // run setup
+  if (d.setup) d.setup();
+  // set controls
+  const ctrl = document.getElementById('controls');
+  ctrl.innerHTML = '';
+  if (d.controls) d.controls(ctrl);
+  else ctrl.innerHTML = `<div>No parameters.</div>`;
+  // create new beforeUpdate tick
+  demoBeforeUpdate = function(e) {
+    try { if (d.tick) d.tick(e); } catch(err) { console.error(err); }
+  };
+  Events.on(engine, 'beforeUpdate', demoBeforeUpdate);
+  // for overlay draw we will call its drawOverlay each frame in main loop
+}
+
+// initial demo
+setDemo(activeDemo);
+
+// UI hookup
+document.getElementById('lawSelect').addEventListener('change', (e)=> setDemo(e.target.value));
+document.getElementById('btnReset').addEventListener('click', ()=> setDemo(activeDemo));
+let paused = false;
+document.getElementById('btnPause').addEventListener('click', ()=>{
+  paused = !paused;
+  document.getElementById('btnPause').innerText = paused ? 'Resume' : 'Pause';
+
+if (paused) {
+  Runner.stop(runner);            // 엔진 업데이트 중단
+} else {
+  Runner.run(runner, engine);     // 다시 실행
+}
+});
+
+// click spawns: left=ball, right=box
+render.canvas.addEventListener('contextmenu', (e)=> e.preventDefault());
+render.canvas.addEventListener('mousedown', (e)=>{
+  const rect = render.canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  if (e.button === 0) spawnBall(mx, my);
+  else if (e.button === 2) spawnBox(mx, my);
+});
+
+// main render loop overlay drawing & extra displays
+(function loop(){
+  requestAnimationFrame(loop);
+  overlayCtx.clearRect(0,0,overlayCanvas.width, overlayCanvas.height);
+
+  // draw special overlays for demos
+  const dd = demos[activeDemo];
+  if (dd && dd.drawOverlay) {
+    try { dd.drawOverlay(overlayCtx); } catch(e) { console.error(e); }
+  }
+
+  // energy display demo
+  if (activeDemo === 'energy') {
+    const bodies = Composite.allBodies(world).filter(b=>!b.isStatic);
+    let KE = 0, PE = 0;
+    const g = world.gravity.y * 0.001 * 980;
+    bodies.forEach(b=>{
+      const v = b.velocity; const speed = Math.hypot(v.x, v.y);
+      KE += 0.5 * b.mass * (speed*speed);
+      // potential relative to bottom
+      PE += b.mass * g * (canvas.height - b.position.y);
+    });
+    overlayCtx.fillStyle = 'rgba(255,255,255,0.85)';
+    overlayCtx.fillRect(canvas.width-220, 8, 210, 68);
+    overlayCtx.fillStyle = '#111';
+    overlayCtx.font = '14px system-ui';
+    overlayCtx.fillText('Energy (arb):', canvas.width-210, 28);
+    overlayCtx.fillText('KE: ' + KE.toFixed(2), canvas.width-210, 48);
+    overlayCtx.fillText('PE: ' + PE.toFixed(2), canvas.width-210, 68);
+  }
+
+  // work/power display
+  if (activeDemo === 'workpower') {
+    const d = demos.workpower;
+    overlayCtx.fillStyle = 'rgba(255,255,255,0.9)';
+    overlayCtx.fillRect(8, canvas.height-70, 260, 54);
+    overlayCtx.fillStyle = '#111';
+    overlayCtx.font = '14px system-ui';
+    overlayCtx.fillText('Applied force: ' + (d.appliedF || 0).toFixed(6), 16, canvas.height-46);
+    overlayCtx.fillText('Distance (px): ' + Math.round(d.distance || 0), 16, canvas.height-26);
+  }
+
+})();
+
+/* initial ground visual hint */
+(function addStartupText(){
+  const c = document.getElementById('controls');
+  c.innerHTML = `<div>Select demo → adjust parameters → left-click spawn ball, right-click spawn box.</div>`;
+})();
+
+</script>
+</body>
+</html>
