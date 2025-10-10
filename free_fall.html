@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>자유낙하 실험실 — 진공 vs 공기저항</title>
+<style>
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans KR";background:#f5f7fb;color:#111;}
+  #ui{position:fixed;left:12px;top:12px;width:360px;background:#fff;border-radius:12px;
+      box-shadow:0 8px 20px rgba(0,0,0,.08);padding:14px;}
+  h2{margin:0 0 6px 0;font-size:18px}
+  label{display:block;font-size:13px;color:#333;margin:8px 0 2px;}
+  select,input[type=range],button{width:100%;padding:6px;border-radius:6px;border:1px solid #ccc;}
+  button{background:#2f7dff;color:#fff;border:none;font-weight:600;cursor:pointer;}
+  button.ghost{background:#eef3ff;color:#1b3b8e;}
+  #canvasWrap{position:fixed;left:384px;right:12px;top:12px;bottom:12px;background:#fff;
+      border-radius:12px;box-shadow:0 8px 20px rgba(0,0,0,.05);}
+  #view{width:100%;height:100%;display:block;}
+  .legend{display:flex;gap:10px;font-size:13px;margin-top:6px;align-items:center}
+  .dot{width:12px;height:12px;border-radius:50%;}
+  .d1{background:#2f7dff}.d2{background:#ff7d7d}.d3{background:#00b894}
+  .card{background:#fafbff;border:1px solid #eef;border-radius:8px;padding:8px;margin-top:8px;font-size:13px;}
+</style>
+</head>
+<body>
+<div id="ui">
+  <h2>자유낙하 실험실</h2>
+  <div class="legend">
+    <span class="dot d1"></span>무거운 쇠공
+    <span class="dot d2"></span>가벼운 쇠공
+    <span class="dot d3"></span>깃털
+  </div>
+
+  <label>환경</label>
+  <div style="display:flex;gap:6px;">
+    <select id="planet">
+      <option value="9.81">지구 g=9.81</option>
+      <option value="1.62">달 g=1.62</option>
+      <option value="3.71">화성 g=3.71</option>
+    </select>
+    <select id="dragMode">
+      <option value="vacuum">진공</option>
+      <option value="air">공기저항</option>
+    </select>
+  </div>
+
+  <label>낙하 높이 (m)</label>
+  <input type="range" id="height" min="2" max="30" step="0.5" value="10">
+
+  <label>공기 밀도 ρ (kg/m³)</label>
+  <input type="range" id="rho" min="0" max="2" step="0.01" value="1.225">
+
+  <div style="display:flex;gap:6px;margin-top:6px">
+    <button id="btnStart">Start</button>
+    <button class="ghost" id="btnPause">Pause</button>
+    <button class="ghost" id="btnReset">Reset</button>
+  </div>
+
+  <div id="stats"></div>
+</div>
+
+<div id="canvasWrap"><canvas id="view"></canvas></div>
+
+<script>
+const canvas = document.getElementById('view');
+const ctx = canvas.getContext('2d');
+function fit(){
+  canvas.width=document.getElementById('canvasWrap').clientWidth;
+  canvas.height=document.getElementById('canvasWrap').clientHeight;
+}
+window.addEventListener('resize',fit);fit();
+
+const planetSel=document.getElementById('planet');
+const dragModeSel=document.getElementById('dragMode');
+const rhoSlider=document.getElementById('rho');
+const Hslider=document.getElementById('height');
+const statsDiv=document.getElementById('stats');
+const btnStart=document.getElementById('btnStart');
+const btnPause=document.getElementById('btnPause');
+const btnReset=document.getElementById('btnReset');
+
+let running=false,paused=false,lastTs=0,elapsedTime=0;
+let g=parseFloat(planetSel.value),rho=parseFloat(rhoSlider.value);
+let H=parseFloat(Hslider.value),Y0=0,groundY=H;
+const COLORS={heavy:'#2f7dff',light:'#ff7d7d',feather:'#00b894'};
+
+let bodies=[];
+
+function setupBodies(){
+  bodies=[
+    {name:'무거운 쇠공',color:COLORS.heavy,m:2,A:0.0314,Cd:0.47,x:-0.3,y:Y0,v:0,a:0,ghosts:[],landedAt:null,_accum:0},
+    {name:'가벼운 쇠공',color:COLORS.light,m:0.02,A:0.0314,Cd:0.47,x:0,y:Y0,v:0,a:0,ghosts:[],landedAt:null,_accum:0},
+    {name:'깃털',color:COLORS.feather,m:0.002,A:0.03,Cd:1.2,x:0.3,y:Y0,v:0,a:0,ghosts:[],landedAt:null,_accum:0}
+  ];
+}
+function isDragOn(){return dragModeSel.value==='air';}
+function terminalVelocity(m,A,Cd,g,rho){
+  if(!isDragOn()||rho===0||Cd===0||A===0)return Infinity;
+  return Math.sqrt((2*m*g)/(rho*Cd*A));
+}
+
+function stepBody(b,dt){
+  let a=g;
+  if(isDragOn()){
+    const k=(rho*b.Cd*b.A)/(2*b.m);
+    a=g - k*b.v*Math.abs(b.v);
+  }
+  b.a=a;
+  b.v+=b.a*dt;
+  b.y+=b.v*dt;
+
+  if(b.landedAt==null){
+    b._accum+=dt;
+    if(b._accum>=0.3){
+      b._accum-=0.3;
+      b.ghosts.push({x:b.x,y:b.y});
+      if(b.ghosts.length>20)b.ghosts.shift();
+    }
+  }
+  if(b.landedAt==null && b.y>=groundY){
+    b.y=groundY;b.v=0;b.a=0;b.landedAt=elapsedTime;
+  }
+}
+
+function drawScene(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  const margin=1,visibleHeight=H+margin*2;
+  const scale=canvas.height/(visibleHeight); // px per meter
+  const YtoPx=y=>(y-(Y0-margin))*scale;
+
+  // ground
+  ctx.strokeStyle='#ccd1e7';
+  ctx.lineWidth=2;
+  ctx.beginPath();
+  ctx.moveTo(0,YtoPx(groundY));
+  ctx.lineTo(canvas.width,YtoPx(groundY));
+  ctx.stroke();
+
+  // bodies
+  bodies.forEach(b=>{
+    // 고스트
+    ctx.fillStyle=b.color+'66';
+    b.ghosts.forEach(gp=>{
+      ctx.beginPath();
+      ctx.arc(canvas.width/2+gp.x*150,YtoPx(gp.y),4,0,Math.PI*2);
+      ctx.fill();
+    });
+
+    // 물체 크기 = 실제 면적 기반 + 축척 + 높이 반영
+    const baseRadius = Math.sqrt(b.A / Math.PI); // 실제 반지름 (m)
+    const scaleFactor = 10 / H; // 높이에 따른 크기 보정
+    let r = baseRadius * scale * 120 * scaleFactor;
+    r = Math.max(3, Math.min(r, 25)); // 너무 작거나 크지 않게 제한
+
+    const cx=canvas.width/2+b.x*150, cy=YtoPx(b.y);
+    ctx.fillStyle=b.color;
+    if(b.name==='깃털'){
+      ctx.beginPath();
+      ctx.moveTo(cx,cy-r);
+      ctx.lineTo(cx+r,cy);
+      ctx.lineTo(cx,cy+r);
+      ctx.lineTo(cx-r,cy);
+      ctx.closePath();ctx.fill();
+    }else{
+      ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.fill();
+    }
+  });
+
+  // 상단 정보창
+  ctx.fillStyle='#000';ctx.globalAlpha=0.8;
+  ctx.fillRect(8,8,260,50);ctx.globalAlpha=1;
+  ctx.fillStyle='#fff';ctx.font='14px system-ui';
+  ctx.fillText(`Mode: ${isDragOn()?'공기저항':'진공'} | g=${g.toFixed(2)} | ρ=${rho.toFixed(3)}`,16,30);
+  ctx.fillText(`Time: ${elapsedTime.toFixed(2)} s`,16,48);
+}
+
+function updateStats(){
+  const rows=bodies.map(b=>{
+    const vt=terminalVelocity(b.m,b.A,b.Cd,g,rho);
+    return `<div class="card">
+      <b style="color:${b.color}">${b.name}</b><br>
+      v=${b.v.toFixed(2)} m/s, a=${b.a.toFixed(2)} m/s², y=${b.y.toFixed(2)} m<br>
+      vₜ=${Number.isFinite(vt)?vt.toFixed(2):'∞'} m/s, 착지=${b.landedAt?b.landedAt.toFixed(2)+' s':'-'}
+    </div>`;
+  }).join('');
+  statsDiv.innerHTML=rows;
+}
+
+function readParams(){
+  g=parseFloat(planetSel.value);
+  rho=parseFloat(rhoSlider.value);
+  H=parseFloat(Hslider.value);
+  groundY=Y0+H;
+}
+
+function loop(ts){
+  if(!running||paused){requestAnimationFrame(loop);return;}
+  if(!lastTs)lastTs=ts;
+  const dt=Math.min(0.033,(ts-lastTs)/1000);
+  lastTs=ts;elapsedTime+=dt;
+  bodies.forEach(b=>{
+    if(b.landedAt==null)stepBody(b,dt);
+  });
+  // 모든 물체 착지 시 자동 정지
+  if(bodies.every(o=>o.landedAt!==null)){
+    paused=true;btnPause.textContent='Resume';
+  }
+  drawScene();updateStats();
+  requestAnimationFrame(loop);
+}
+
+function start(){readParams();setupBodies();running=true;paused=false;lastTs=0;elapsedTime=0;btnPause.textContent='Pause';requestAnimationFrame(loop);}
+function pause(){if(!running)return;paused=!paused;btnPause.textContent=paused?'Resume':'Pause';}
+function reset(){running=false;paused=false;lastTs=0;elapsedTime=0;readParams();setupBodies();drawScene();updateStats();btnPause.textContent='Pause';}
+
+btnStart.addEventListener('click',start);
+btnPause.addEventListener('click',pause);
+btnReset.addEventListener('click',reset);
+planetSel.addEventListener('change',readParams);
+rhoSlider.addEventListener('input',readParams);
+Hslider.addEventListener('input',readParams);
+
+reset();
+</script>
+</body>
+</html>

@@ -589,25 +589,28 @@ const demos = {
 
     controls(container) {
       container.innerHTML = `
-        <label>Box Width (Volume)</label>
+        <label>Box Width (Volume): 
+          <span id="volVal">${this.boxW0}</span>
+        </label>
         <input id="volW" type="range" min="160" max="520" step="5" value="${this.boxW0}">
         <div id="pv" style="margin-top:8px;font-size:13px"></div>
       `;
 
       const volW = container.querySelector('#volW');
+      const volVal = container.querySelector('#volVal');
       const pv   = container.querySelector('#pv');
-
-      const updateReadout = ()=>{
-        
-        const T = this.T0; 
-        const P = estimatePressure({N:this.N, T, V:this.V, k:this.k});
-        pv.textContent = `N=${this.N} | V≈${Math.round(this.V)} | T=${T.toFixed(1)} (fixed) | P≈${P.toFixed(2)} (arb)`;
-      };
 
       volW.addEventListener('input', e=>{
         this.targetW = parseFloat(e.target.value);
-        setTimeout(updateReadout, 0);
+        volVal.textContent = this.targetW;   // 항상 target 값을 표시
+        updateReadout();
       });
+
+      const updateReadout = ()=>{
+        const T = estimateTemperature(this.particles);
+        const P = estimatePressure({N:this.N, T, V:this.V, k:this.k});
+        pv.textContent = `N=${this.N} | V≈${Math.round(this.V)} | T≈${T.toFixed(1)} | P≈${P.toFixed(2)} (arb)`;
+      };
 
       setTimeout(updateReadout, 50);
     },
